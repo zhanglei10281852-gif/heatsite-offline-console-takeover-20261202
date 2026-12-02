@@ -10,6 +10,7 @@ class Provenance:
         self.control = station.control
         self.energy = station.energy
         self.commitments = station.commitments
+        self.takeover = station.takeover
 
     def trace(self, raw):
         data = mapping(raw, "追溯查询", ("kind", "id"), ("limit",))
@@ -22,8 +23,10 @@ class Provenance:
             result = self._trace_transfer(key)
         elif kind == "booking":
             result = self._trace_booking(key)
+        elif kind == "delegation":
+            result = self._trace_delegation(key)
         else:
-            reject("format", "可追溯 receipt、transfer 或 booking")
+            reject("format", "可追溯 receipt、transfer、booking 或 delegation")
         refs = result.pop("observation_refs")
         found = self._observations(refs, limit)
         return {"kind": kind, "id": key, **result, **found}
@@ -87,5 +90,22 @@ class Provenance:
             for r in self.energy.list(key)
         ]
         return {"booking": booking, "routes": links, "transfers": transfers, "receipts": receipts,
+                "observation_refs": refs}
+
+    def _trace_delegation(self, key):
+        delegation = self.takeover.get(key)
+        refs = []
+        for action in delegation["local_actions"]:
+            refs.extend(action["feedback"])
+            if action["proof"]:
+                refs.append(action["proof"])
+        for record in delegation["returns"]:
+            refs.append(record["observation"])
+        history = self.store.history(subject=key, limit=200)
+        action_rows = self.store.all(
+            "SELECT serial,tick,kind,subject,detail FROM audit WHERE subject LIKE ? ORDER BY serial",
+            (f"{key}:%",))
+        action_history = [self.store.decoded("audit", row) for row in action_rows]
+        return {"delegation": delegation, "history": history + action_history,
                 "observation_refs": refs}
 

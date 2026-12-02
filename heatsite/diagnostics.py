@@ -11,6 +11,7 @@ class Diagnostics:
         self.store = station.store
         self.control = station.control
         self.telemetry = station.telemetry
+        self.takeover = station.takeover
 
     def signals(self, raw, now):
         fields = mapping(raw, "查历史报文", ("device", "window"), ("kind", "limit"))
@@ -89,6 +90,7 @@ class Diagnostics:
         self._routing(district, issues)
         self._commands(district, now, issues)
         self._receipt_chain(district, issues)
+        self._takeover(district, now, issues)
         return {"as_of": now, "district": district, "ok": not issues, "issues": issues}
 
     def _routing(self, district, issues):
@@ -137,4 +139,15 @@ class Diagnostics:
             if row["revision"] != expected or row["end"] - row["start"] != self.site.step:
                 issues.append({"kind": "receipt-chain", "receipt": row["id"], "expected_rev": expected})
             version[group] = row["revision"]
+
+    def _takeover(self, district, now, issues):
+        for issue in self.takeover.capacity_issues(now):
+            if district is None or issue.get("district") == district:
+                issues.append(issue)
+                continue
+            for participant in issue.get("participants", []):
+                label = participant.get("label") or {}
+                if label.get("district") == district:
+                    issues.append(issue)
+                    break
 

@@ -140,6 +140,54 @@ SCHEMA = """
         note TEXT NOT NULL
     );
     CREATE INDEX audit_subject ON audit(subject,serial);
+    CREATE TABLE delegations(
+        id TEXT PRIMARY KEY,
+        operator TEXT NOT NULL,
+        districts TEXT NOT NULL,
+        actions TEXT NOT NULL,
+        power_low INTEGER NOT NULL CHECK(power_low>=1),
+        power_high INTEGER NOT NULL CHECK(power_high>=power_low),
+        issued INTEGER NOT NULL,
+        expires INTEGER NOT NULL CHECK(expires>=issued),
+        claim_operator TEXT,
+        claimed INTEGER,
+        state TEXT NOT NULL CHECK(state IN ('active','claimed','reclaimed')),
+        reclaim_operator TEXT,
+        reclaimed INTEGER
+    );
+    CREATE TABLE local_actions(
+        delegation TEXT NOT NULL REFERENCES delegations(id),
+        id TEXT NOT NULL,
+        district TEXT NOT NULL,
+        device TEXT NOT NULL,
+        operator TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('close','open')),
+        target TEXT,
+        amount INTEGER NOT NULL CHECK(amount>0),
+        captured INTEGER NOT NULL,
+        arrived INTEGER NOT NULL,
+        stage TEXT NOT NULL CHECK(stage IN ('accepted','executed','rejected')),
+        status TEXT NOT NULL CHECK(status IN ('unknown','proved','rejected','returned')),
+        proof TEXT,
+        reason TEXT NOT NULL DEFAULT '',
+        feedback TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY(delegation,id)
+    );
+    CREATE INDEX local_action_district ON local_actions(district);
+    CREATE INDEX local_action_status ON local_actions(status);
+    CREATE TABLE takeover_returns(
+        delegation TEXT NOT NULL REFERENCES delegations(id),
+        district TEXT NOT NULL,
+        operator TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        observation TEXT NOT NULL,
+        position TEXT,
+        booking TEXT,
+        order_state TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('confirmed','pending-review')),
+        detail TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY(delegation,district)
+    );
 """
 
 OBJECT_COLUMNS = {
@@ -149,6 +197,9 @@ OBJECT_COLUMNS = {
     "transfers": ("proof",),
     "receipts": ("body",),
     "audit": ("detail",),
+    "delegations": ("districts", "actions"),
+    "local_actions": ("feedback",),
+    "takeover_returns": ("detail",),
 }
 
 

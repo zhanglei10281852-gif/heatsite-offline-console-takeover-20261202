@@ -10,6 +10,7 @@ class Device:
     generation: int
     role: str
     owner: str
+    local_takeover: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,12 +120,22 @@ class Site:
 
     @staticmethod
     def _device(raw):
-        data = mapping(raw, "设备", ("id", "generation", "role", "owner"))
+        data = mapping(raw, "设备", ("id", "generation", "role", "owner"),
+                       ("local_takeover", "offline_takeover", "offline_capable",
+                        "local_control", "isolates_center_commands"))
+        capability = any(data.get(key) is True for key in (
+            "local_takeover", "offline_takeover", "offline_capable",
+            "local_control", "isolates_center_commands"))
+        if any(data.get(key) is not None and data.get(key) is not True
+               for key in ("local_takeover", "offline_takeover", "offline_capable",
+                           "local_control", "isolates_center_commands")):
+            reject("format", "离线接管能力标记须为布尔值")
         return Device(
             identifier(data["id"], "设备"),
             integer(data["generation"], "装位代次", 1),
             identifier(data["role"], "设备角色"),
             identifier(data["owner"], "设备归属"),
+            capability,
         )
 
     @staticmethod

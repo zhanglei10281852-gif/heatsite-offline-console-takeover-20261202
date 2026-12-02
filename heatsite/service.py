@@ -13,6 +13,7 @@ from .diagnostics import Diagnostics
 from .model import array, canonical, identifier, integer, mapping, reject
 from .site import Site
 from .store import Store
+from .takeover import TakeoverDesk
 from .telemetry import Telemetry
 
 
@@ -38,6 +39,8 @@ class Station:
         self.telemetry = Telemetry(self.site, self.store)
         self.commitments = Commitments(self.site, self.store, self.telemetry)
         self.control = Control(self.site, self.store, self.telemetry, self.commitments)
+        self.takeover = TakeoverDesk(self)
+        self.commitments.takeover = self.takeover
         self.energy = HeatLedger(self.site, self.store, self.telemetry, self.control, self.commitments)
         self.shift = ShiftDesk(self)
         self.provenance = Provenance(self)
@@ -47,6 +50,8 @@ class Station:
         self._actions = {
             "boot": self._boot,
             "packet": self._packet,
+            # takeover 是携带委托字段的切换装置本地反馈，处理链与 packet 相同。
+            "takeover": self._packet,
             "reserve": self._reserve,
             "cancel": self._cancel,
             "transfer": self._transfer,
@@ -54,10 +59,28 @@ class Station:
             "sign": self._sign,
             "tick": self._advance,
             "isolate": self._isolate,
+            "delegate": self._delegate,
+            "claim-delegation": self._claim_delegation,
+            "restore": self._restore,
+            "reclaim-delegation": self._reclaim_delegation,
             "open-case": self._open_case,
             "assign-case": self._assign_case,
             "note-case": self._note_case,
             "close-case": self._close_case,
+            # 同义操作名，便于按业务词汇调用同一办理链。
+            "issue-delegation": self._delegate,
+            "grant-delegation": self._delegate,
+            "create-delegation": self._delegate,
+            "commission": self._delegate,
+            "claim": self._claim_delegation,
+            "accept-delegation": self._claim_delegation,
+            "return-takeover": self._restore,
+            "handback": self._restore,
+            "resume-center": self._restore,
+            "revoke-delegation": self._reclaim_delegation,
+            "release-delegation": self._reclaim_delegation,
+            "offline-action": self._packet,
+            "local-action": self._packet,
         }
 
     def close(self):
@@ -112,7 +135,10 @@ class Station:
         report, is_new = self.telemetry.receive(ref, body, now)
         response = {"packet": report, "new": is_new}
         if is_new:
-            response["transfer"] = self.control.observation(report, now)
+            if report["kind"] == "observation" and "delegation" in report["data"]:
+                response["takeover"] = self.takeover.observe_packet(report, now)
+            else:
+                response["transfer"] = self.control.observation(report, now)
         return response
 
     def _reserve(self, body, now, ref):
@@ -132,6 +158,18 @@ class Station:
 
     def _isolate(self, body, now, ref):
         return self.control.isolate(body, now)
+
+    def _delegate(self, body, now, ref):
+        return self.takeover.issue(body, now)
+
+    def _claim_delegation(self, body, now, ref):
+        return self.takeover.claim(body, now)
+
+    def _restore(self, body, now, ref):
+        return self.takeover.restore(body, now)
+
+    def _reclaim_delegation(self, body, now, ref):
+        return self.takeover.reclaim(body, now)
 
     def _open_case(self, body, now, ref):
         return self.incidents.open(body, now)
@@ -176,6 +214,10 @@ class Station:
                 "check": self.diagnostics.check,
                 "forecast": self.capacity_board.forecast,
                 "windows": self.capacity_board.window_limits,
+                "delegation": self._delegation,
+                "delegations": self._delegations,
+                "takeovers": self._delegations,
+                "takeover": self._takeover_board,
             })
             reader = readers.get(name)
             if reader is None:
@@ -194,6 +236,10 @@ class Station:
             "districts": sorted(self.site.districts),
             "step": self.site.step,
             "commands_waiting": self.store.one("SELECT COUNT(*) AS n FROM commands WHERE state='pending'")["n"],
+            "delegations_active": self.store.one(
+                "SELECT COUNT(*) AS n FROM delegations WHERE state<>'reclaimed'")["n"],
+            "takeover_review": self.store.one(
+                "SELECT COUNT(*) AS n FROM takeover_returns WHERE state='pending-review'")["n"],
         }
 
     def _district(self, raw, now):
@@ -225,6 +271,7 @@ class Station:
             "selector": selector,
             "transfer": self.control.active(district.id),
             "intervals": intervals,
+            "takeover": self.takeover.district_summary(district.id, now),
             "supply_state": state,
         }
 
@@ -273,4 +320,14 @@ class Station:
         since = integer(fields.get("since", 0), "起始序号")
         limit = integer(fields.get("limit", 100), "最大条数", 1, 200)
         return self.store.history(subject, since, limit)
+
+    def _delegation(self, raw, now):
+        fields = mapping(raw, "委托查询", ("delegation",))
+        return self.takeover.get(identifier(fields["delegation"], "委托号"), now)
+
+    def _delegations(self, raw, now):
+        return self.takeover.list(raw, now)
+
+    def _takeover_board(self, raw, now):
+        return self.takeover.board(raw, now)
 

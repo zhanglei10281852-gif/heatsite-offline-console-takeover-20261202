@@ -10,6 +10,7 @@ class CapacityBoard:
         self.store = station.store
         self.commitments = station.commitments
         self.telemetry = station.telemetry
+        self.takeover = station.takeover
 
     def forecast(self, raw, now):
         data = mapping(raw, "容量盘点", ("window",), ("plant",))
@@ -19,14 +20,18 @@ class CapacityBoard:
         only = self.site.plant(identifier(data["plant"], "热源")) if "plant" in data else None
         bookings = self._commitments(span)
         holds = self._overdue_candidates(span)
+        takeover = self.takeover.capacity_items()
         edges = self._boundaries(span, bookings, holds)
+        edges = sorted({*edges, *(max(span.start, item["since"]) for item in takeover
+                                  if span.start <= item["since"] < span.end)})
         sources = [only] if only else sorted(self.site.plants.values(), key=lambda item: item.id)
         conditions = self._facts(sources, now)
         result = []
         for left, right in zip(edges, edges[1:]):
             current = [b for b in bookings if b["start"] <= left < b["end"]]
             pending = [hold for hold in holds if hold["end"] <= left]
-            budget = self._group_loads(current, pending)
+            active_takeover = [item for item in takeover if item["since"] <= left]
+            budget = self._group_loads(current, pending, active_takeover)
             entry = self._describe_slice(Span(left,right), budget, conditions, only)
             result.append(entry)
         return {"window": span.pair(), "observed_at": now, "segments": result,
@@ -80,7 +85,7 @@ class CapacityBoard:
             }
         return data
 
-    def _group_loads(self, bookings, pending):
+    def _group_loads(self, bookings, pending, takeover=()):
         values = defaultdict(dict)
         for row in bookings + pending:
             route = self.site.route(row["plant"], row["district"])
@@ -89,6 +94,13 @@ class CapacityBoard:
                     "required_temperature":row["temperature"],"path_loss":route.loss}
             for dimension in ("plant/" + route.plant, *("pipe/" + p for p in route.pipes)):
                 values[dimension][row["id"]] = item
+        for item in takeover:
+            route = self.site.route(item["plant"], item["district"])
+            entry = {"booking": item["key"], "district": item["district"], "plant": item["plant"],
+                     "amount": item["amount"], "kind": item["kind"],
+                     "required_temperature": 0, "path_loss": route.loss}
+            for dimension in ("plant/" + route.plant, *("pipe/" + p for p in route.pipes)):
+                values[dimension][item["key"]] = entry
         return values
 
     def _describe_slice(self, span, budget, conditions, only):

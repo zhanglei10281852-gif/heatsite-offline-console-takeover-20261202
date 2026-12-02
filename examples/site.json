@@ -144,7 +144,8 @@
       "id": "sel-east",
       "generation": 1,
       "role": "selector",
-      "owner": "east"
+      "owner": "east",
+      "local_takeover": true
     },
     {
       "id": "m-east-s",
@@ -180,7 +181,8 @@
       "id": "sel-north",
       "generation": 1,
       "role": "selector",
-      "owner": "north"
+      "owner": "north",
+      "local_takeover": true
     },
     {
       "id": "m-north-s",

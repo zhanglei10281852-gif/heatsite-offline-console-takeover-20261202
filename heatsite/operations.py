@@ -12,6 +12,7 @@ class ShiftDesk:
         self.commitments = station.commitments
         self.telemetry = station.telemetry
         self.energy = station.energy
+        self.takeover = station.takeover
 
     def handoff(self, raw, now):
         data = mapping(raw, "交班盘点", optional=("districts", "lookahead"))
@@ -57,8 +58,24 @@ class ShiftDesk:
         if selector and selector["data"]["settled"] and selector["data"]["position"] is not None:
             if open_route is None or selector["data"]["position"] != open_route["plant"]:
                 attention.append({"kind": "unassigned-position", "proof": selector["id"]})
+        takeover = self.takeover.district_summary(zone.id, now)
+        if takeover["status"] == "active":
+            attention.append({"kind": "takeover-active",
+                              "delegations": [d["id"] for d in takeover["delegations"]],
+                              "actions": [{"id": a["id"], "status": a["status"],
+                                           "result_unknown": a["result_unknown"]}
+                                          for a in takeover["actions"]
+                                          if a["status"] in ("unknown", "proved")]})
+        elif takeover["status"] == "review":
+            attention.append({"kind": "takeover-review",
+                              "delegation": takeover["return"]["delegation"],
+                              "observation": takeover["return"]["observation"]})
+        elif takeover["status"] == "granted":
+            attention.append({"kind": "takeover-granted",
+                              "delegations": [d["id"] for d in takeover["delegations"]]})
         return {"district": zone.id, "selector": state.as_dict(), "actual": open_route,
-                "transfer": transfer, "upcoming": upcoming, "attention": attention}
+                "transfer": transfer, "takeover": takeover, "upcoming": upcoming,
+                "attention": attention}
 
     def _plant_board(self, now):
         result = []

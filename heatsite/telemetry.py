@@ -134,19 +134,58 @@ class Telemetry:
         }
 
     def _selector_values(self, device, raw):
-        data = mapping(raw, "实际阀位", ("position", "settled"), ("command", "result"))
+        data = mapping(raw, "实际阀位", ("position", "settled"),
+                       ("command", "result", "delegation", "local_action",
+                        "action", "target", "authority", "amount"))
         position = data["position"]
         if position is not None:
             self.site.route(identifier(position, "热源"), device.owner)
         if type(data["settled"]) is not bool:
             reject("format", "settled 须为布尔值")
+        has_center = "command" in data
+        has_local = "delegation" in data or "local_action" in data
+        if has_center and has_local:
+            reject("format", "同一条阀位回报不能同时引用中心命令与离线委托")
+        if has_center:
+            if ("command" in data) != ("result" in data):
+                reject("format", "命令回报需要同时给出命令号和结果")
+            result = choice(data["result"], "命令结果", ("accepted", "executed", "rejected"))
+            values = {"position": position, "settled": data["settled"],
+                      "command": identifier(data["command"], "命令号"), "result": result}
+            return values
+        if has_local:
+            if "delegation" not in data or "local_action" not in data or "result" not in data:
+                reject("format", "离线接管回报需要委托号、本地动作号和结果")
+            result = choice(data["result"], "本地动作结果", ("accepted", "executed", "rejected"))
+            action = choice(data["action"], "本地动作", ("close", "open")) if "action" in data else None
+            authority = choice(data["authority"], "权限归属", ("center", "local")) if "authority" in data else None
+            amount = integer(data["amount"], "本地动作功率", 1) if "amount" in data else None
+            target = identifier(data["target"], "目标热源") if "target" in data and data["target"] is not None else None
+            if target is not None:
+                self.site.route(target, device.owner)
+            if action == "open" and target is None and position is not None:
+                target = position
+            if action == "close" and target is not None:
+                reject("format", "关阀动作不能指定接通热源")
+            values = {"position": position, "settled": data["settled"],
+                      "delegation": identifier(data["delegation"], "委托号"),
+                      "local_action": identifier(data["local_action"], "本地动作号"),
+                      "result": result}
+            if action is not None:
+                values["action"] = action
+            if target is not None:
+                values["target"] = target
+            if authority is not None:
+                values["authority"] = authority
+            if amount is not None:
+                values["amount"] = amount
+            return values
         if ("command" in data) != ("result" in data):
             reject("format", "命令回报需要同时给出命令号和结果")
-        result = {"position": position, "settled": data["settled"]}
-        if "command" in data:
-            result["command"] = identifier(data["command"], "命令号")
-            result["result"] = choice(data["result"], "命令结果", ("accepted", "executed", "rejected"))
-        return result
+        values = {"position": position, "settled": data["settled"]}
+        if "authority" in data:
+            values["authority"] = choice(data["authority"], "权限归属", ("center", "local"))
+        return values
 
     def current(self, device_id, tick, freshness):
         boot = self.boot(device_id, tick)
@@ -200,6 +239,9 @@ class Telemetry:
         return {
             "device": dev.id,
             "role": dev.role,
+            "owner": dev.owner,
+            "generation": dev.generation,
+            "local_takeover": dev.local_takeover,
             "current_boot": self.boot(dev.id, now),
             "observation": reading,
             "evidence": evidence.as_dict(),

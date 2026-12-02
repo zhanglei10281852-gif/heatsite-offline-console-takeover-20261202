@@ -4,8 +4,9 @@ from .model import Span, canonical, choice, identifier, integer, mapping, reject
 import json
 
 
-CATEGORIES = ("selector", "delivery", "accounting")
-RESOLVED = {"selector": "position-proved", "delivery": "delivery-proved", "accounting": "accounted"}
+CATEGORIES = ("selector", "delivery", "accounting", "takeover")
+RESOLVED = {"selector": "position-proved", "delivery": "delivery-proved",
+            "accounting": "accounted", "takeover": "takeover-returned"}
 
 
 class IncidentDesk:
@@ -17,6 +18,7 @@ class IncidentDesk:
         self.control = station.control
         self.commitments = station.commitments
         self.energy = station.energy
+        self.takeover = station.takeover
 
     def _record(self, key):
         row = self.store.one("SELECT * FROM cases WHERE id=?", (key,))
@@ -85,6 +87,10 @@ class IncidentDesk:
             if related is not None:
                 reject("case-scope", "阀位事项按区域办理，无需关联号")
             return self._selector_context(district, now)
+        if category == "takeover":
+            if related is None:
+                reject("case-scope", "离线接管事项须关联委托号")
+            return self.takeover.case_context(district.id, related, now)
         if category == "delivery":
             return self._delivery_context(district, self._booking(district, related), now)
         return self._account_context(district, related)

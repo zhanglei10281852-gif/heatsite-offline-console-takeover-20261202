@@ -19,6 +19,7 @@ class Commitments:
         self.store = store
         self.db = store.db
         self.telemetry = telemetry
+        self.takeover = None
 
     def parse_demand(self, raw, now):
         item = mapping(raw, "需求", ("district", "window", "requested", "minimum", "temperature"))
@@ -86,7 +87,8 @@ class Commitments:
                 units.setdefault(f"pipe/{pipe}", []).append(row)
         return units
 
-    def _limits(self, route, plant_capacity, window, excluded, now):
+    def _limits(self, route, plant_capacity, window, excluded, now,
+                ignore_takeover_districts=()):
         limits = {f"plant/{route.plant}": plant_capacity}
         limits.update({f"pipe/{p}": self.site.pipes[p].capacity for p in route.pipes})
         rows = self._overlap(window, excluded)
@@ -105,6 +107,10 @@ class Commitments:
             (excluded, window.start, window.end),
         )
         markers = sorted({*markers, *(row["end"] for row in open_routes + unreconciled)})
+        takeover_items = []
+        if self.takeover is not None:
+            takeover_items = [item for item in self.takeover.capacity_items()
+                              if item["district"] not in set(ignore_takeover_districts)]
         available = route.capacity
         binding = {"resource": f"route/{route.plant}/{route.district}", "time": at, "commitments": []}
         for tick in markers:
@@ -121,6 +127,14 @@ class Commitments:
                 for row in held:
                     if row["district"] != route.district or row["end"] > now:
                         current[resource][row["id"]] = row["amount"]
+            for item in takeover_items:
+                if item["since"] > tick or item["plant"] is None:
+                    continue
+                candidate = self.site.route(item["plant"], item["district"])
+                if candidate.plant == route.plant:
+                    current[f"plant/{route.plant}"][item["key"]] = item["amount"]
+                for pipe in set(candidate.pipes).intersection(route.pipes):
+                    current[f"pipe/{pipe}"][item["key"]] = item["amount"]
             for resource, limit in limits.items():
                 remaining = max(0, limit - sum(current[resource].values()))
                 if remaining < available:
@@ -132,7 +146,7 @@ class Commitments:
                     }
         return available, binding
 
-    def option(self, route, demand, now, excluded=None):
+    def option(self, route, demand, now, excluded=None, ignore_takeover_districts=()):
         plant = self.site.plant(route.plant)
         facts, evidence = self.telemetry.plant_facts(plant, now)
         result = {"plant": route.plant, "district": route.district, "evidence": evidence.as_dict()}
@@ -143,19 +157,22 @@ class Commitments:
         lower = result["delivery_temperature"][0]
         if lower < demand.temperature:
             return {**result, "decision": "temperature", "available": 0}
-        avail, binding = self._limits(route, facts["capacity"][0], demand.window, excluded, now)
+        avail, binding = self._limits(route, facts["capacity"][0], demand.window, excluded, now,
+                                      ignore_takeover_districts)
         result.update(available=avail, binding=binding)
         if avail < demand.minimum:
             return {**result, "decision": "capacity"}
         decision = "full" if avail >= demand.requested else "partial"
         return {**result, "decision": decision, "amount": min(avail, demand.requested)}
 
-    def quote(self, raw, now):
+    def quote(self, raw, now, ignore_takeover_districts=()):
         demand = self.parse_demand(raw, now)
         prior = self.conflict(demand.district, demand.window)
         if prior:
             return {"decision": "overlap", "conflict": prior, "options": []}
-        options = [self.option(route, demand, now) for route in self.site.candidates(demand.district)]
+        options = [self.option(route, demand, now,
+                               ignore_takeover_districts=ignore_takeover_districts)
+                   for route in self.site.candidates(demand.district)]
         viable = sorted(
             (o for o in options if o["decision"] in {"full", "partial"}),
             key=lambda o: (-o["amount"], o["plant"]),
@@ -179,6 +196,11 @@ class Commitments:
         result = next(o for o in quote["options"] if o["plant"] == route.plant)
         if result["decision"] not in {"full", "partial"}:
             reject("cannot-reserve", f"{selected} 当前不可预留：{result['decision']}")
+        return self.insert_booking(ref, demand, route, result, now)
+
+    def insert_booking(self, ref, demand, route, result, now):
+        if self.store.one("SELECT id FROM commitments WHERE id=?", (ref,)):
+            reject("booking-exists", f"预约号已存在 {ref}")
         self.db.execute(
             """INSERT INTO commitments(id,district,plant,start,end,requested,amount,
                    temperature,state,created,changed,evidence) VALUES(?,?,?,?,?,?,?,?,'reserved',?,?,?)""",
